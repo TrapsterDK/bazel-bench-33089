@@ -47,8 +47,9 @@ def main(paths):
         diffs = [b - a for a, b in zip(base, pr)]
         mb, mp, md = statistics.median(base), statistics.median(pr), statistics.median(diffs)
         wins = sum(d < 0 for d in diffs)
+        rel = f" ({md / mb:+.1%})" if mb else ""
         out.append(
-            f"| {label} | {mb:.2f} | {mp:.2f} | {md:+.2f} ({md / mb:+.1%}) | {wins}/{len(diffs)} |"
+            f"| {label} | {mb:.2f} | {mp:.2f} | {md:+.2f}{rel} | {wins}/{len(diffs)} |"
         )
     out.append("")
     out.append("Per pair (base / PR):\n")
