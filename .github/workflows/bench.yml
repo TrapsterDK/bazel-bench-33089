@@ -1,0 +1,169 @@
+# Benchmarks bazelbuild/bazel#33089 (stop using the remote repo contents cache once the remote
+# cache is unreachable).
+# See README.md for the binaries, workload and method.
+name: bench
+
+on:
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: Benchmark jobs (each runs ROUNDS rounds, one build per binary per round)
+        default: "10"
+      rounds:
+        description: Rounds per job
+        default: "1"
+
+permissions:
+  contents: read
+
+env:
+  BAZEL_REPO: TrapsterDK/bazel
+  # base: bazelbuild/bazel master at the merge base of #33089
+  SHA_base: 076e5a2f9a166ab41ca8047859c2bcc78c3521c6
+  # pr: the head of #33089 (base + one commit)
+  SHA_pr: b046ef55cfd7840ffac1b85df2b6b992e8d9a7ce
+  # Workload: protobuf v37.0
+  PROTOBUF_SHA: 0ff1aa5eaf4fca1b1c1c6c857182328d02c475b3
+  BAZEL_REMOTE_VERSION: "2.6.4"
+  BAZEL_REMOTE_SHA256: 6a6b64666c2238ec6b49b7b29f5e41e4149de09417a0028897c9bffe40376876
+
+jobs:
+  setup:
+    runs-on: ubuntu-22.04
+    outputs:
+      shards: ${{ steps.s.outputs.shards }}
+    steps:
+      - id: s
+        run: echo "shards=$(python3 -c 'import json,sys; print(json.dumps(list(range(int(sys.argv[1])))))' '${{ inputs.shards }}')" >> "$GITHUB_OUTPUT"
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [base, pr]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    steps:
+      - id: sha
+        run: echo "sha=${{ env[format('SHA_{0}', matrix.arm)] }}" >> "$GITHUB_OUTPUT"
+      # Each binary is built once per SHA; reruns of this workflow reuse it.
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: out
+          key: bazel-bin-v1-${{ runner.os }}-${{ steps.sha.outputs.sha }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.BAZEL_REPO }}
+          ref: ${{ steps.sha.outputs.sha }}
+          path: src
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: bazelbuild/setup-bazelisk@v3
+      - if: steps.cache.outputs.cache-hit != 'true'
+        name: Build Bazel
+        working-directory: src
+        run: |
+          bazel build -c opt --color=no --curses=no //src:bazel
+          mkdir -p ../out && cp bazel-bin/src/bazel ../out/
+          ../out/bazel --nohome_rc --output_user_root="$RUNNER_TEMP/v" version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bazel-${{ matrix.arm }}
+          path: out/*
+
+  # Fills the repository cache once so the parallel bench jobs don't each
+  # download from Maven Central (which rate-limits them).
+  prefetch:
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/b/repo
+          key: repo-v1-${{ runner.os }}-${{ env.PROTOBUF_SHA }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with:
+          path: harness
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: bazel-base
+          path: bins/base
+      - if: steps.cache.outputs.cache-hit != 'true'
+        name: Prefetch external repositories
+        env:
+          BENCH_PREFETCH_ONLY: "1"
+        run: |
+          chmod +x bins/base/bazel
+          git init -q ws && (cd ws && git fetch -q --depth 1 https://github.com/protocolbuffers/protobuf "$PROTOBUF_SHA" && git checkout -q FETCH_HEAD)
+          harness/bench/bench.sh "$PWD/bins" "$PWD/ws" "$RUNNER_TEMP/res" 0 0
+
+  bench:
+    needs: [setup, prefetch]
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.setup.outputs.shards) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: harness
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bazel-*
+          path: bins
+      - name: Arrange binaries
+        run: |
+          for a in base pr; do
+            mv "bins/bazel-$a" "bins/$a"; chmod +x bins/$a/bazel
+          done
+          ls -l bins/*
+      - name: Download bazel-remote
+        run: |
+          br="$RUNNER_TEMP/bazel-remote"
+          curl -fsSL -o "$br" "https://github.com/buchgr/bazel-remote/releases/download/v$BAZEL_REMOTE_VERSION/bazel-remote-$BAZEL_REMOTE_VERSION-linux-amd64"
+          echo "$BAZEL_REMOTE_SHA256  $br" | sha256sum -c --quiet
+          chmod +x "$br"
+          echo "BAZEL_REMOTE=$br" >> "$GITHUB_ENV"
+      - name: Fetch workload (protobuf)
+        run: |
+          git init -q ws && cd ws
+          git fetch -q --depth 1 https://github.com/protocolbuffers/protobuf "$PROTOBUF_SHA"
+          git checkout -q FETCH_HEAD
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/b/repo
+          key: repo-v1-${{ runner.os }}-${{ env.PROTOBUF_SHA }}
+          fail-on-cache-miss: true
+      - name: Bench
+        run: harness/bench/bench.sh "$PWD/bins" "$PWD/ws" "$RUNNER_TEMP/res" "${{ matrix.shard }}" "${{ inputs.rounds }}"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: res-${{ matrix.shard }}
+          path: ${{ runner.temp }}/res
+
+  summarize:
+    needs: bench
+    if: always()
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: res-*
+          path: res
+      - run: |
+          python3 bench/summarize.py res/*/results.tsv | tee summary.md >> "$GITHUB_STEP_SUMMARY"
+          awk 'FNR > 1 || NR == 1' res/*/results.tsv > all-results.tsv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: summary
+          path: |
+            summary.md
+            all-results.tsv
