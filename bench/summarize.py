@@ -19,6 +19,7 @@ METRICS = [
     ("fetch_s", "summed repo fetch time (s)"),
     ("lookup_failed", "failed lookups"),
     ("upload_failed", "failed uploads"),
+    ("unreachable_notes", "unreachable notes"),
 ]
 
 
@@ -57,6 +58,8 @@ def main(paths):
         cells = [f"{p['base'][k] or '-'} / {p['pr'][k] or '-'}" for k, _ in METRICS]
         out.append(f"| {p['base']['shard']} | {p['base']['round']} | " + " | ".join(cells) + " |")
     out.append("")
+    stalled = sum(r["stalled"] == "1" for r in rows)
+    out.append(f"Builds where the endpoint started hanging: {stalled}/{len(rows)}")
     fetched = sorted({r["fetched"] for r in rows})
     out.append("Repos with a fetch event per build: " + ", ".join(fetched))
     if failed:

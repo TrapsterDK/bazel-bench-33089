@@ -113,6 +113,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: harness
+      # endpoint.py needs StreamWriter.start_tls (Python 3.11+); ubuntu-22.04 ships 3.10.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: actions/download-artifact@v4
         with:
           pattern: bazel-*

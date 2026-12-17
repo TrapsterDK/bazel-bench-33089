@@ -24,7 +24,7 @@ REMOTE_TIMEOUT=${REMOTE_TIMEOUT:-10s}
 REMOTE_RETRIES=${REMOTE_RETRIES:-2}
 mkdir -p "$OUT/logs" "$OUT/profiles" "$OUT/grpc" "$OUT/endpoint" "$ROOT"
 RES=$OUT/results.tsv
-[[ -f "$RES" ]] || printf 'shard\tround\tarm\trc\twall_s\telapsed_s\tfetched\tfetch_s\tlookup_failed\tupload_failed\tunreachable_notes\n' > "$RES"
+[[ -f "$RES" ]] || printf 'shard\tround\tarm\trc\twall_s\telapsed_s\tfetched\tfetch_s\tlookup_failed\tupload_failed\tunreachable_notes\tstalled\n' > "$RES"
 
 COMMON=(
   --color=no --curses=no --noshow_progress
@@ -92,16 +92,17 @@ run() {
   kill "${pids[@]}" 2> /dev/null
   wait 2> /dev/null
 
-  local wall elapsed prof_cols lookups uploads notes
+  local wall elapsed prof_cols lookups uploads notes stalled
   wall=$(python3 -c "print(f'{$t1 - $t0:.2f}')")
   elapsed=$(grep -a -o 'Elapsed time: [0-9.]*' "$log" | tail -1 | grep -o '[0-9.]*$')
   prof_cols=$(python3 -I "$HERE/profsum.py" "$prof" 2> /dev/null || printf '\t')
   lookups=$(grep -a -c '^WARNING: Remote repo contents cache lookup failed' "$log")
   uploads=$(grep -a -c '^WARNING: Failed to upload repo contents' "$log")
   notes=$(grep -a -c 'not using the remote repo contents cache for the' "$log")
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$SHARD" "$r" "$arm" "$rc" "$wall" \
-    "${elapsed:-}" "$prof_cols" "$lookups" "$uploads" "$notes" >> "$RES"
-  echo "$(date +%T) shard=$SHARD round=$r $arm rc=$rc wall=${wall}s | $prof_cols | lookup_failed=$lookups upload_failed=$uploads notes=$notes"
+  stalled=$(grep -c 'now hanging' "$eplog")
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$SHARD" "$r" "$arm" "$rc" "$wall" \
+    "${elapsed:-}" "$prof_cols" "$lookups" "$uploads" "$notes" "$stalled" >> "$RES"
+  echo "$(date +%T) shard=$SHARD round=$r $arm rc=$rc wall=${wall}s | $prof_cols | lookup_failed=$lookups upload_failed=$uploads notes=$notes stalled=$stalled"
   rmtree "$ob" "$rcc" "$cas"
   LAST_LOG=$log
   sleep 5

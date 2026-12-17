@@ -52,6 +52,15 @@ class Endpoint:
             log("now hanging")
 
     async def handle(self, reader, writer):
+        try:
+            await self._handle(reader, writer)
+        except Exception as e:
+            # An unexpected error would otherwise leave the connection open with no ServerHello,
+            # which looks to Bazel exactly like the hang this endpoint simulates.
+            log(f"handler error: {e!r}")
+            writer.transport.abort()
+
+    async def _handle(self, reader, writer):
         self.count += 1
         n = self.count
         if self.stalling:
